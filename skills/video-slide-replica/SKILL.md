@@ -15,9 +15,9 @@ agent_created: true
 
 ```bash
 export PATH="/usr/bin:/bin:/mingw64/bin:$PATH"           # 本机必须
-PY="C:/Users/foofi/.workbuddy/binaries/python/envs/video/Scripts/python.exe"
+PY="C:/Users/foofi/.workbuddy-ai/binaries/python/envs/video/Scripts/python.exe"
 # 若不存在：
-# "C:/Users/foofi/.workbuddy/binaries/python/versions/3.13.12/python.exe" -m venv "C:/Users/foofi/.workbuddy/binaries/python/envs/video"
+# "C:/Users/foofi/.workbuddy-ai/binaries/python/versions/3.13.12/python.exe" -m venv "C:/Users/foofi/.workbuddy-ai/binaries/python/envs/video"
 # "$PY" -m pip install opencv-python-headless numpy pillow python-pptx rapidocr-onnxruntime
 ```
 
