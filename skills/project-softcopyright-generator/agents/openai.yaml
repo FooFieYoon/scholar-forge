@@ -1,0 +1,4 @@
+interface:
+  display_name: "软件著作权材料生成"
+  short_description: "分析本地项目并生成软件著作权申请信息、说明文档和代码文档"
+  default_prompt: "使用 $project-softcopyright-generator 分析这个本地项目并生成软件著作权申请材料。"
