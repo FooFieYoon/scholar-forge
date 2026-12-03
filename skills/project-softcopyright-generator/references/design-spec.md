@@ -40,12 +40,12 @@
 
 建议优先使用以下模板文件：
 
-1. `templates/run-project-softcopyright-generator-template.py`
-2. `templates/propose-code-selection-template.py`
-3. `templates/generate-application-info-template.py`
-4. `templates/generate-doc-template.py`
-5. `templates/generate-source-template.py`
-6. `templates/render-print-docx-template.py`
+1. `assets/run-project-softcopyright-generator-template.py`
+2. `assets/propose-code-selection-template.py`
+3. `assets/generate-application-info-template.py`
+4. `assets/generate-doc-template.py`
+5. `assets/generate-source-template.py`
+6. `assets/render-print-docx-template.py`
 
 推荐统一配置字段：
 
