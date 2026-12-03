@@ -1,14 +1,6 @@
 ---
 name: project-softcopyright-generator
 description: Generates software copyright materials from a local project. Invoke when user wants project-based 软著 analysis, application info, system docs, or source-code docs.
-version: 2.0.0
-agent_created: true
-author: Yin
-license: MIT
-metadata:
-  hermes:
-    tags: [project-softcopyright-generator, local-project-analysis, source-code-docs, application-info, chinese-doc, software-registration]
-    related_skills: [ocr-and-documents, excel-styled-workbook]
 ---
 
 # Project SoftCopyright Generator
@@ -57,28 +49,28 @@ metadata:
 
 当前技能目录中的模板文件建议按以下顺序使用：
 
-1. `templates/run-project-softcopyright-generator-template.py`
+1. `assets/run-project-softcopyright-generator-template.py`
    - 用于串联整套流程的总入口脚本
    - 首次运行时会先生成 `草稿/代码文件候选清单.md` 和 `草稿/代码文件选择.json`
    - 当 `代码文件选择.json` 已确认并执行“继续生成正式资料”后，再继续生成申请表 txt、草稿 md 和正式 docx
 
-2. `templates/propose-code-selection-template.py`
+2. `assets/propose-code-selection-template.py`
    - 用于扫描项目源码，生成 `草稿/代码文件候选清单.md` 和 `草稿/代码文件选择.json`
    - 适用于正式代码抽取前的候选整理与人工确认阶段
 
-3. `templates/generate-application-info-template.py`
+3. `assets/generate-application-info-template.py`
    - 用于根据已确认的软著口径生成 `草稿/申请表信息.md`
    - 同时输出 `正式资料/xxx_软著申请信息.txt`
 
-4. `templates/generate-doc-template.py`
+4. `assets/generate-doc-template.py`
    - 用于根据项目分析结果和已确认的软著口径生成 `草稿/xxx_系统说明文档.md`
    - 默认在每个功能模块下保留一行 `【图片预留截图位置】`
 
-5. `templates/generate-source-template.py`
+5. `assets/generate-source-template.py`
    - 用于根据已确认的 `草稿/代码文件选择.json` 生成 `草稿/xxx_源代码文档.md`
    - 按前 30 页、后 30 页、每页 60 行的规则组织代码页内容
 
-6. `templates/render-print-docx-template.py`
+6. `assets/render-print-docx-template.py`
    - 用于将 `草稿/xxx_系统说明文档.md` 和 `草稿/xxx_源代码文档.md` 转换为 `正式资料/*.docx`
    - 申请表不转换 docx，正式资料中只保留 `.txt`
 
@@ -421,7 +413,7 @@ metadata:
 - 不得在未读取项目代码前直接生成完整软著介绍
 - 不得跳过“先建议、再确认”的交互步骤
 - 不得跳过代码候选清单和代码选择确认步骤直接抽全量代码库
-- 不得在正式资料生成阶段临时新建额外的排版 Python 脚本，必须优先复用 `templates/` 下的内置模板
+- 不得在正式资料生成阶段临时新建额外的排版 Python 脚本，必须优先复用 `assets/` 下的内置模板
 - 不得为了凑满页数而编造不存在的业务代码
 - 不得脱离真实源码分析去虚构系统说明或代码材料
 
