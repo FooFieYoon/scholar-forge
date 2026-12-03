@@ -1,7 +1,6 @@
 ---
 name: image-knowledge-extractor
-description: 从任意图片文件夹中批量提取文字（OCR）、按用户指定类别或标签整理、输出为Markdown报告或上传至指定笔记/知识库平台的全流程自动化技能。支持HEIC/JPG/PNG/WEBP/GIF/BMP等格式。平台包括：IMA知识库、Notion、Obsidian目录、纯Markdown文件输出。适用于：1）批量处理手机截图中的知识内容；2）OCR识别文档/照片文字；3）将提取内容分类整理为结构化笔记；4）上传至IMA/Notion/Obsidian等平台。触发词：整理图片知识、图片OCR、截图整理、知识提取、批量提取图片文字、截图转文字、从图片提取内容。
-agent_created: true
+description: 从图片文件夹批量提取文字（OCR）、按类别或标签整理，并输出到 Markdown、Notion、Obsidian 或用户尚未确定的知识库。适用于多格式图片批处理、截图整理和跨平台知识提取；当用户明确要求上传到 IMA 时，优先使用 image-knowledge-ocr-ima。触发词：整理图片知识、图片OCR、截图整理、知识提取、批量提取图片文字、截图转文字。
 ---
 
 # 图片知识提取与多平台上传
