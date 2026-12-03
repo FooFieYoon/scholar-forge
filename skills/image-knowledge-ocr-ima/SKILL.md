@@ -1,7 +1,6 @@
 ---
-name: image-knowledge-ocr
-description: 从图片文件夹中批量提取文字（OCR）、按内容分类整理知识、上传至IMA知识库的全流程自动化技能。适用于：1）处理手机截图/照片中的知识内容；2）批量OCR识别图片文字；3）将OCR结果分类整理为知识笔记；4）上传笔记至IMA"日常"知识库。触发词：整理图片知识、图片OCR、截图整理、知识提取、IMA上传。
-agent_created: true
+name: image-knowledge-ocr-ima
+description: 从图片文件夹批量提取文字（OCR）、按内容分类整理，并上传至 IMA 知识库。适用于处理手机截图或照片、生成结构化知识笔记并明确上传到 IMA"日常"知识库；用户只需 Markdown、Notion 或 Obsidian 输出时不要使用。触发词：IMA上传、图片OCR到IMA、截图整理到IMA。
 ---
 
 # 图片知识OCR提取与IMA上传
