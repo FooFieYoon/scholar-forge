@@ -1,0 +1,4 @@
+interface:
+  display_name: "学术年会论文写作"
+  short_description: "根据会议通知和参考文集完成选题、检索、写作、排版与迭代修改"
+  default_prompt: "使用 $academic-conference-paper-writer 根据会议通知和参考文集撰写一篇符合要求的学术年会论文。"
