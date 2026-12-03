@@ -1,0 +1,6 @@
+interface:
+  display_name: "备份 Skills 到 GitHub"
+  short_description: "扫描本机原创Skill并安全增量备份到指定的GitHub仓库"
+  default_prompt: "使用 $backup-skills-to-github 检查变更并将本机原创Skill增量备份到我的GitHub仓库。"
+policy:
+  allow_implicit_invocation: false
