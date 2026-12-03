@@ -1,0 +1,4 @@
+interface:
+  display_name: "图片知识提取"
+  short_description: "从图片批量提取文字、分类整理并输出到Markdown或指定知识库"
+  default_prompt: "使用 $image-knowledge-extractor 批量提取这些图片中的知识并整理到指定知识库。"
