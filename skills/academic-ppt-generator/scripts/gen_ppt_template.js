@@ -2,8 +2,8 @@
  * 学术PPT PptxGenJS 生成脚本模板
  *
  * 依赖：pptxgenjs
- * 安装：npm install pptxgenjs
- * 运行：NODE_PATH=./node_modules node gen_ppt_template.js
+ * 运行：将 Codex workspace dependency loader 返回的 Node packages 路径设为
+ * NODE_PATH，再用其 Node.js 可执行文件运行本脚本。
  *
  * 注意事项：
  * 1. 中文引号 "" 在JS字符串中会导致语法错误，必须使用 \u201c \u201d 转义
