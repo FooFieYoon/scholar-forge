@@ -1,0 +1,4 @@
+interface:
+  display_name: "教学科研论文写作"
+  short_description: "辅助教学科研论文选题、研究设计、正文撰写、图表规范与结题报告"
+  default_prompt: "使用 $edu-research-paper 帮我设计并撰写这篇教学科研论文。"
