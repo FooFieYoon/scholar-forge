@@ -1,0 +1,4 @@
+interface:
+  display_name: "高校作业批改"
+  short_description: "依据课程评分材料批量分析学生作业并生成带统计信息的Excel报告"
+  default_prompt: "使用 $homework-grader 按本课程评分材料批量批改学生作业并生成Excel报告。"
