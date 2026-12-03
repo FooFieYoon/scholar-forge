@@ -3,7 +3,7 @@ name: github-skill-installer
 description: >
   从 GitHub 仓库批量安装第三方 skill 到 WorkBuddy 用户技能目录的完整工作流。当用户说"安装/搜索某个
   GitHub 仓库里的 skill""把这个仓库的 skills 装上"时触发。覆盖：仓库获取（沙箱网络受限时走 ghfast.top
-  加速镜像）、完整目录解压、安全审计扫描（P0/P1 风险判定）、整目录安装到 ~/.workbuddy/skills/、
+  加速镜像）、完整目录解压、安全审计扫描（P0/P1 风险判定）、整目录安装到 ~/.workbuddy-ai/skills/、
   安装后校验与临时文件清理。
 agent_created: true
 author: WorkBuddy
@@ -74,7 +74,7 @@ skills = sorted({x[len(P):].split('/')[0] for x in z.namelist()
 
 ```python
 import os, shutil
-src, dst = 'staging', os.path.expanduser('~/.workbuddy/skills')
+src, dst = 'staging', os.path.expanduser('~/.workbuddy-ai/skills')
 for s in sorted(os.listdir(src)):
     d = os.path.join(dst, s)
     if os.path.exists(d): shutil.rmtree(d)
@@ -96,10 +96,10 @@ for s in sorted(os.listdir(src)):
 
 装完后先扫一遍有没有 MCP：`find <skill> -iname "*mcp*"`，以及 `grep -rl -i mcp <skill>/SKILL.md`。
 
-- 配置写到 `~/.workbuddy/mcp.json`（**不是** `~/.workbuddy/.mcp.json`），
+- 配置写到 `~/.workbuddy-ai/mcp.json`（**不是** `~/.workbuddy-ai/.mcp.json`），
   `{"mcpServers": {"<name>": {"command": ..., "args": [...], "env": {...}}}}`，merge 时不要覆盖其他条目。
 - 上游常给 `uv run --no-project --with ...` 的启动方式；**本机没有 uv**，改为建独立 venv
-  `~/.workbuddy/binaries/python/envs/<name>`，command 指向该 venv 的 `Scripts\python.exe`，
+  `~/.workbuddy-ai/binaries/python/envs/<name>`，command 指向该 venv 的 `Scripts\python.exe`，
   args 只放入口脚本的绝对路径（Python 会把脚本目录加入 `sys.path[0]`，同目录导入无需 PYTHONPATH / cwd）。
 - 依赖装进 venv：`<venv>/Scripts/python.exe -m pip install -r <skill>/.../requirements.txt`。
   注意 Bash 里传给 Windows Python 的路径必须写成 `C:/...`，`/c/...` 会直接报文件不存在。
