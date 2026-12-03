@@ -12,8 +12,8 @@ agent_created: true
 ## 快速调用
 
 ```bash
-C:/Users/foofi/.workbuddy/binaries/python/envs/default/Scripts/python.exe \
-  C:/Users/foofi/.workbuddy/skills/sensenova-image/scripts/gen_image.py \
+C:/Users/foofi/.workbuddy-ai/binaries/python/envs/default/Scripts/python.exe \
+  C:/Users/foofi/.workbuddy-ai/skills/sensenova-image/scripts/gen_image.py \
   --prompt "提示词" --size 2048x2048 --out ./generated-images
 ```
 
