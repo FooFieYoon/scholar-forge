@@ -1,0 +1,4 @@
+interface:
+  display_name: "通用学术论文写作"
+  short_description: "完成跨学科学术论文的选题、检索、写作、排版与迭代修改"
+  default_prompt: "使用 $academic-paper-writer 从选题到排版完成一篇符合目标期刊要求的学术论文。"
