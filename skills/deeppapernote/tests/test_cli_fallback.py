@@ -1,0 +1,1300 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import write_obsidian_note
+from formal_save_helpers import canonical_note_path, formal_save_args, reviewed_insert_fields, tagged, TEST_DOMAIN
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+WRITE_SCRIPT = PROJECT_ROOT / "skills" / "deeppapernote" / "scripts" / "write_obsidian_note.py"
+ENV_SCRIPT = PROJECT_ROOT / "skills" / "deeppapernote" / "scripts" / "check_environment.py"
+
+
+def source_manifest_args(tmp_path: Path, source_sha256: str = "a" * 64) -> list[str]:
+    source_manifest_path = tmp_path / "source-manifest.json"
+    source_manifest_path.write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "paper_id": "paper:test",
+                "source_sha256": source_sha256,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return ["--source-manifest", str(source_manifest_path)]
+
+
+def test_write_note_creates_language_variant_and_directory_sidecar(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    note_text = "# My Test Paper\n\nVault write admission test.\n"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, note_text, domain="Benchmark"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    note_path = Path(payload["note_path"])
+    sidecar_path = note_path.parent / ".deeppapernote.json"
+    assert note_path.name == "My_Test_Paper.zh-CN.md"
+    saved_text = tagged(note_text, "Benchmark")
+    assert note_path.read_text(encoding="utf-8") == saved_text
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    assert sidecar['schema_version'] == 2
+    assert sidecar['sources']['a' * 64]['notes'] == {
+        'zh-CN': {'filename': note_path.name,
+                  'note_sha256': hashlib.sha256(saved_text.encode('utf-8')).hexdigest(),
+                  'generated_note_sha256': hashlib.sha256(saved_text.encode('utf-8')).hexdigest()}
+    }
+
+
+
+def test_write_note_reuses_empty_same_name_directory_before_domain_routing(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    existing_dir = vault / "LegacyArchive/My_Test_Paper"
+    existing_dir.mkdir(parents=True)
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    note_text = "# My Test Paper\n\nReuse the empty directory.\n"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, tagged(note_text, "LegacyArchive"), domain="NewDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    note_path = Path(json.loads(result.stdout)["note_path"])
+    assert note_path.parent == existing_dir.resolve()
+    assert not (vault / "Research/Papers/NewDomain/My_Test_Paper").exists()
+
+
+def test_write_note_reuses_source_directory_for_another_language(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    chinese_note = "# My Test Paper\n\n中文笔记。\n"
+    english_note = "# My Test Paper\n\nEnglish note.\n"
+
+    chinese_result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, chinese_note, domain="ChineseDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert chinese_result.returncode == 0, chinese_result.stderr
+    chinese_path = Path(json.loads(chinese_result.stdout)["note_path"])
+
+    english_result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            "--language",
+            "en",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, tagged(english_note, "ChineseDomain"), "en", domain="EnglishDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert english_result.returncode == 0, english_result.stderr
+    english_path = Path(json.loads(english_result.stdout)["note_path"])
+    assert english_path.parent == chinese_path.parent
+    assert english_path.name == "My_Test_Paper.en.md"
+    sidecar = json.loads((english_path.parent / ".deeppapernote.json").read_text(encoding="utf-8"))
+    assert set(sidecar["sources"]["a" * 64]["notes"]) == {"zh-CN", "en"}
+
+
+def test_formal_save_rolls_back_when_sidecar_finalization_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    original_note = tagged("# Rollback Paper\n\nOriginal body.\n")
+    replacement_note = "# Rollback Paper\n\nReplacement body.\n"
+    monkeypatch.setenv("DEEPPAPERNOTE_DISABLE_SHELL_CONFIG", "1")
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "Rollback Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, original_note),
+        ],
+        cwd=tmp_path,
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    note_path = Path(json.loads(first.stdout)["note_path"])
+    sidecar_path = note_path.parent / ".deeppapernote.json"
+    original_sidecar = sidecar_path.read_bytes()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "Rollback Paper",
+            "--overwrite-existing-note",
+            "--expected-existing-note-sha256",
+            hashlib.sha256(original_note.encode("utf-8")).hexdigest(),
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, replacement_note),
+        ],
+    )
+
+    def fail_hidden(_path: Path) -> None:
+        raise OSError("simulated Hidden attribute failure")
+
+    monkeypatch.setattr(write_obsidian_note, "ensure_sidecar_hidden", fail_hidden)
+
+    with pytest.raises(OSError, match="simulated Hidden attribute failure"):
+        write_obsidian_note.main()
+
+    assert note_path.read_text(encoding="utf-8") == original_note
+    assert sidecar_path.read_bytes() == original_sidecar
+
+
+def test_write_note_blocks_same_source_and_language_without_mutating_vault(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    original_note = tagged("# My Test Paper\n\nOriginal note.\n", "OriginalDomain")
+    replacement_note = "# My Test Paper\n\nReplacement note.\n"
+
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, original_note, domain="OriginalDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    note_path = Path(json.loads(first.stdout)["note_path"])
+    sidecar_path = note_path.parent / ".deeppapernote.json"
+    original_sidecar = sidecar_path.read_bytes()
+
+    second = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, replacement_note, domain="DifferentDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert second.returncode == 2, second.stderr
+    conflict = json.loads(second.stdout)
+    assert conflict["status"] == "blocked"
+    assert conflict["conflict_code"] == "same_language_note_exists"
+    assert conflict["requires_user_confirmation"] is True
+    assert conflict["existing_note_path"] == str(note_path)
+    assert conflict["existing_note_sha256"] == hashlib.sha256(
+        original_note.encode("utf-8")
+    ).hexdigest()
+    assert note_path.read_text(encoding="utf-8") == original_note
+    assert sidecar_path.read_bytes() == original_sidecar
+    assert not (vault / "Research/Papers/DifferentDomain").exists()
+
+
+def test_write_note_overwrites_only_with_matching_existing_note_sha256(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    original_note = tagged("# My Test Paper\n\nOriginal note.\n")
+    replacement_note = tagged("# My Test Paper\n\nApproved replacement.\n")
+
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, original_note),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    note_path = Path(json.loads(first.stdout)["note_path"])
+    original_sha256 = hashlib.sha256(original_note.encode("utf-8")).hexdigest()
+
+    overwrite = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            "--overwrite-existing-note",
+            "--expected-existing-note-sha256",
+            original_sha256,
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, replacement_note),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert overwrite.returncode == 0, overwrite.stderr
+    payload = json.loads(overwrite.stdout)
+    assert payload["overwrote_existing_note"] is True
+    assert Path(payload["note_path"]) == note_path
+    assert note_path.read_text(encoding="utf-8") == replacement_note
+    sidecar = json.loads((note_path.parent / ".deeppapernote.json").read_text(encoding="utf-8"))
+    assert sidecar["sources"]["a" * 64]["notes"]["zh-CN"]["note_sha256"] == hashlib.sha256(
+        replacement_note.encode("utf-8")
+    ).hexdigest()
+
+
+def test_write_note_blocks_overwrite_when_confirmed_hash_is_stale(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    original_note = tagged("# My Test Paper\n\nOriginal note.\n")
+    replacement_note = "# My Test Paper\n\nStale replacement.\n"
+
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, original_note),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    note_path = Path(json.loads(first.stdout)["note_path"])
+
+    overwrite = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            "--overwrite-existing-note",
+            "--expected-existing-note-sha256",
+            "b" * 64,
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, replacement_note),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert overwrite.returncode == 2, overwrite.stderr
+    conflict = json.loads(overwrite.stdout)
+    assert conflict["conflict_code"] == "stale_overwrite_confirmation"
+    assert conflict["existing_note_sha256"] == hashlib.sha256(
+        original_note.encode("utf-8")
+    ).hexdigest()
+    assert note_path.read_text(encoding="utf-8") == original_note
+
+
+def test_write_note_blocks_same_name_directory_for_a_different_source(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    first_note = tagged("# Shared Title\n\nFirst source.\n", "FirstDomain")
+    second_note = "# Shared Title\n\nSecond source.\n"
+
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "Shared Title",
+            *source_manifest_args(tmp_path, "a" * 64),
+            *formal_save_args(tmp_path, first_note, domain="FirstDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    first_path = Path(json.loads(first.stdout)["note_path"])
+    archived_dir = vault / "ArchivedPapers" / first_path.parent.name
+    archived_dir.parent.mkdir()
+    first_path.parent.rename(archived_dir)
+    first_path = archived_dir / first_path.name
+
+    second = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "Shared Title",
+            "--language",
+            "en",
+            *source_manifest_args(tmp_path, "b" * 64),
+            *formal_save_args(tmp_path, second_note, "en", domain="SecondDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert second.returncode == 2, second.stderr
+    conflict = json.loads(second.stdout)
+    assert conflict["conflict_code"] == "same_name_different_source"
+    assert conflict["target_directory"] == str(first_path.parent)
+    assert first_path.read_text(encoding="utf-8") == first_note
+    assert not (vault / "Research/Papers/SecondDomain").exists()
+
+
+def test_write_note_freezes_directory_name_for_the_same_source_bytes(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    chinese_note = "# First Metadata Title\n\n中文笔记。\n"
+    english_note = "# Revised Metadata Title\n\nEnglish note.\n"
+
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "First Metadata Title",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, chinese_note, domain="FirstDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    first_path = Path(json.loads(first.stdout)["note_path"])
+
+    archived_dir = vault / "ArchivedSources" / first_path.parent.name
+    archived_dir.parent.mkdir()
+    first_path.parent.rename(archived_dir)
+    first_path = archived_dir / first_path.name
+
+    second = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "Revised Metadata Title",
+            "--language",
+            "en",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, tagged(english_note, "ArchivedSources"), "en", domain="SecondDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert second.returncode == 0, second.stderr
+    second_path = Path(json.loads(second.stdout)["note_path"])
+    assert second_path.parent == first_path.parent
+    assert second_path.name == "First_Metadata_Title.en.md"
+    assert not (vault / "Research/Papers/SecondDomain/Revised_Metadata_Title").exists()
+
+
+def test_save_target_preflight_reuses_source_before_note_generation(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    chinese_note = "# My Test Paper\n\n中文笔记。\n"
+
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, chinese_note, domain="OriginalDomain"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    directory = Path(json.loads(first.stdout)["note_path"]).parent
+
+    preflight = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--preflight",
+            "--vault",
+            str(vault),
+            "--title",
+            "Changed Metadata Title",
+            "--domain", "MustNotBeUsed", "--new-domain-reason", "Test fixture domain.",
+            "--language",
+            "en",
+            *source_manifest_args(tmp_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert preflight.returncode == 0, preflight.stderr
+    payload = json.loads(preflight.stdout)
+    assert payload["status"] == "ok"
+    assert payload["phase"] == "save_target_admission"
+    assert payload["admission"] == "reuse_source_directory"
+    assert payload["domain_routing_skipped"] is True
+    assert payload["target_directory"] == str(directory)
+    assert Path(payload["note_path"]).name == "My_Test_Paper.en.md"
+    assert not Path(payload["note_path"]).exists()
+
+
+def test_save_target_preflight_reports_same_language_conflict_without_lint(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    note_text = "# My Test Paper\n\nExisting note.\n"
+
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, note_text),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+
+    preflight = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--preflight",
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert preflight.returncode == 2, preflight.stderr
+    conflict = json.loads(preflight.stdout)
+    assert conflict["conflict_code"] == "same_language_note_exists"
+    assert conflict["requires_user_confirmation"] is True
+
+
+def test_save_target_preflight_honors_recorded_language_note_filename(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    note_text = "# My Test Paper\n\nExisting note.\n"
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, note_text),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    original_path = Path(json.loads(first.stdout)["note_path"])
+    renamed_path = original_path.with_name("Custom Chinese Note.md")
+    original_path.rename(renamed_path)
+    sidecar_path = renamed_path.parent / ".deeppapernote.json"
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    sidecar["sources"]["a" * 64]["notes"]["zh-CN"]["filename"] = renamed_path.name
+    updated_sidecar_path = sidecar_path.with_name(f"{sidecar_path.name}.tmp")
+    updated_sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+    os.replace(updated_sidecar_path, sidecar_path)
+
+    preflight = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--preflight",
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert preflight.returncode == 2, preflight.stderr
+    conflict = json.loads(preflight.stdout)
+    assert conflict["conflict_code"] == "same_language_note_exists"
+    assert conflict["existing_note_path"] == str(renamed_path)
+
+
+def test_save_target_preflight_blocks_missing_recorded_language_note(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    note_text = "# My Test Paper\n\nExisting note.\n"
+    first = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, note_text),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    note_path = Path(json.loads(first.stdout)["note_path"])
+    note_path.unlink()
+
+    preflight = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--preflight",
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            *source_manifest_args(tmp_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert preflight.returncode == 2, preflight.stderr
+    conflict = json.loads(preflight.stdout)
+    assert conflict["conflict_code"] == "recorded_language_note_missing"
+    assert conflict["target_directory"] == str(note_path.parent)
+
+
+def test_save_target_preflight_blocks_unidentified_nonempty_same_name_directory(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    legacy_dir = vault / "Research/Papers/Legacy/My_Test_Paper"
+    legacy_dir.mkdir(parents=True)
+    legacy_note = legacy_dir / "My_Test_Paper.zh-CN.md"
+    legacy_note.write_text("# 手工创建的中文笔记\n", encoding="utf-8")
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+
+    preflight = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--preflight",
+            "--vault",
+            str(vault),
+            "--title",
+            "My Test Paper",
+            "--language",
+            "en",
+            *source_manifest_args(tmp_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert preflight.returncode == 2, preflight.stderr
+    conflict = json.loads(preflight.stdout)
+    assert conflict["conflict_code"] == "unidentified_same_name_directory"
+    assert legacy_note.read_text(encoding="utf-8") == "# 手工创建的中文笔记\n"
+
+
+def test_save_target_preflight_blocks_multiple_directories_for_the_same_source(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    source_sha256 = "a" * 64
+    directories = [
+        vault / "Research/Papers/One/First_Title",
+        vault / "Research/Papers/Two/Second_Title",
+    ]
+    for index, directory in enumerate(directories, start=1):
+        directory.mkdir(parents=True)
+        (directory / ".deeppapernote.json").write_text(
+            json.dumps(
+                {
+                    "artifact_type": "deeppapernote_paper_directory",
+                    "schema_version": 1,
+                    "paper_id": "paper:test",
+                    "title": f"Title {index}",
+                    "source_sha256": source_sha256,
+                    "note_stem": directory.name,
+                    "notes": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+
+    preflight = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--preflight",
+            "--vault",
+            str(vault),
+            "--title",
+            "Any Title",
+            *source_manifest_args(tmp_path, source_sha256),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert preflight.returncode == 2, preflight.stderr
+    conflict = json.loads(preflight.stdout)
+    assert conflict["conflict_code"] == "multiple_source_directories"
+    assert set(conflict["matching_directories"]) == {str(path) for path in directories}
+
+
+def test_write_note_falls_back_to_workspace(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env.pop("DEEPPAPERNOTE_OBSIDIAN_VAULT", None)
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    note_text = "# Fallback Output Test\n\nThis is a workspace fallback write test.\n"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Fallback Output Test",
+            *formal_save_args(tmp_path, note_text, domain="机器学习"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(result.stdout)
+    note_path = Path(payload["note_path"])
+    images_dir = Path(payload["images_dir"])
+    assert payload["output_mode"] == "workspace"
+    assert payload["subdir"] == "机器学习"
+    assert note_path == tmp_path / "DeepPaperNote_output" / "机器学习" / "Fallback_Output_Test" / "Fallback_Output_Test.md"
+    assert note_path.exists()
+    assert images_dir == note_path.parent / "images"
+    assert images_dir.exists() and images_dir.is_dir()
+
+
+def test_write_note_rejects_asset_directory_outside_save_target(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env.pop("DEEPPAPERNOTE_OBSIDIAN_VAULT", None)
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    outside_asset_dir = tmp_path / "outside-assets"
+
+    note_text = "# Unsafe Asset Directory\n"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Unsafe Asset Directory",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, note_text),
+            "--asset-subdir",
+            str(outside_asset_dir),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "asset_subdir" in result.stderr
+    assert not outside_asset_dir.exists()
+
+
+def test_write_insert_rejects_asset_directory_outside_save_target(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    source_image = tmp_path / "figure.png"
+    source_image.write_bytes(b"image")
+    outside_asset_dir = tmp_path / "outside-assets"
+    note_text = "# Unsafe Asset Directory\n\n![Figure 1](images/figure.png)\n"
+    decisions_path = tmp_path / "insert-decisions.json"
+    decisions_path.write_text(json.dumps({
+        "output_language": "zh-CN",
+        "decisions": [{
+            "source_id": "Figure 1", "decision": "insert",
+            "source_image_path": str(source_image),
+            "source_image_filename": source_image.name,
+            "vault_image_filename": source_image.name,
+            **reviewed_insert_fields(source_image),
+        }],
+    }), encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable, str(WRITE_SCRIPT),
+            "--title", "Unsafe Asset Directory",
+            "--asset-subdir", str(outside_asset_dir),
+            *formal_save_args(tmp_path, note_text, decisions_path=decisions_path),
+        ],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "asset_subdir" in result.stderr
+    assert not outside_asset_dir.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Creating symlinks requires extra privileges on Windows")
+def test_write_insert_rejects_symlink_destination_outside_save_target(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    source_image = source_dir / "figure.png"
+    source_image.write_bytes(b"replacement")
+    outside_image = tmp_path / "outside.png"
+    outside_image.write_bytes(b"original")
+    asset_dir = tmp_path / "DeepPaperNote_output/Benchmark/Symlink_Asset/images"
+    asset_dir.mkdir(parents=True)
+    (asset_dir / "figure.png").symlink_to(outside_image)
+    note_text = "# Symlink Asset\n\n![Figure 1](images/figure.png)\n"
+    decisions_path = tmp_path / "insert-decisions.json"
+    decisions_path.write_text(json.dumps({
+        "output_language": "zh-CN",
+        "decisions": [{
+            "source_id": "Figure 1", "decision": "insert",
+            "source_image_path": str(source_image),
+            "source_image_filename": source_image.name,
+            "vault_image_filename": source_image.name,
+            **reviewed_insert_fields(source_image),
+        }],
+    }), encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable, str(WRITE_SCRIPT),
+            "--title", "Symlink Asset",
+            *formal_save_args(tmp_path, note_text, decisions_path=decisions_path, domain="Benchmark"),
+        ],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert "Unsafe figure image destination" in result.stderr
+    assert outside_image.read_bytes() == b"original"
+
+
+def test_check_environment_reports_workspace_fallback(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env.pop("DEEPPAPERNOTE_OBSIDIAN_VAULT", None)
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+
+    result = subprocess.run(
+        [sys.executable, str(ENV_SCRIPT)],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(result.stdout)
+    assert payload["workspace_fallback"]["available"] is True
+    assert payload["workspace_fallback"]["workspace_output_dir"] == "DeepPaperNote_output"
+
+
+def test_write_note_uses_ready_chinese_obsidian_configuration(
+    tmp_path: Path, configured_user_home: Path
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    configured_user_home.write_text(
+        json.dumps(
+            {
+                "output_language": "zh-CN",
+                "save_mode": "obsidian",
+                "obsidian_vault": str(vault),
+                "papers_dir": "Research/Papers",
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    for name in (
+        "DEEPPAPERNOTE_OUTPUT_LANGUAGE",
+        "DEEPPAPERNOTE_SAVE_MODE",
+        "DEEPPAPERNOTE_OBSIDIAN_VAULT",
+        "DEEPPAPERNOTE_PAPERS_DIR",
+    ):
+        env.pop(name, None)
+
+    note_text = "# 配置驱动保存\n\n中文 Obsidian 保存测试。\n"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "配置驱动保存",
+            *source_manifest_args(tmp_path),
+            *formal_save_args(tmp_path, note_text, domain="机器学习"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(result.stdout)
+
+    assert payload["output_language"] == "zh-CN"
+    assert payload["output_mode"] == "obsidian"
+    assert Path(payload["note_path"]).is_file()
+    assert Path(payload["note_path"]).is_relative_to(vault)
+
+
+def test_write_note_refuses_when_math_gate_fails(tmp_path: Path) -> None:
+    lint_path = tmp_path / "lint.json"
+    lint_path.write_text(
+        json.dumps(
+            {
+                "output_language": "zh-CN",
+                "passes_basic_structure": True,
+                "passes_style_gate": True,
+                "passes_math_gate": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Math Gate Test",
+            *formal_save_args(tmp_path, '# Math Gate Test\n\nBody.\n', lint_path=lint_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "math gate failed" in result.stderr
+
+
+def test_write_note_rejects_legacy_lint_json_without_output_language_before_save(
+    tmp_path: Path,
+) -> None:
+    lint_path = tmp_path / "lint.json"
+    lint_path.write_text(
+        json.dumps(
+            {
+                "passes_basic_structure": True,
+                "passes_style_gate": True,
+                "passes_math_gate": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env.pop("DEEPPAPERNOTE_OBSIDIAN_VAULT", None)
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Legacy Lint Test",
+            *formal_save_args(tmp_path, '# Legacy Lint Test\n\nBody.\n', lint_path=lint_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "Final Note Lint requires output_language" in result.stderr
+    assert not (tmp_path / "DeepPaperNote_output").exists()
+
+
+def test_write_note_rejects_note_edited_after_final_lint_before_save(
+    tmp_path: Path,
+) -> None:
+    linted_note = tagged("# Final Review Test\n\nLinted body.\n")
+    lint_path = tmp_path / "lint.json"
+    lint_path.write_text(
+        json.dumps(
+            {
+                "output_language": "zh-CN",
+                "note_sha256": hashlib.sha256(linted_note.encode("utf-8")).hexdigest(),
+                "passes_basic_structure": True,
+                "passes_style_gate": True,
+                "passes_math_gate": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env.pop("DEEPPAPERNOTE_OBSIDIAN_VAULT", None)
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    save_args = formal_save_args(tmp_path, linted_note, lint_path=lint_path)
+    decisions_args = [*save_args[:4], *save_args[6:]]
+    canonical_note_path(tmp_path, linted_note.replace("Linted", "Reviewed"))
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Final Review Test",
+            "--lint-json",
+            str(lint_path),
+            *decisions_args,
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "changed after Final Note Lint" in result.stderr
+    assert not (tmp_path / "DeepPaperNote_output").exists()
+
+
+def test_write_note_rejects_mismatched_figure_decisions_before_save_side_effects(
+    tmp_path: Path,
+) -> None:
+    decisions_path = tmp_path / "decisions.json"
+    decisions_path.write_text(
+        json.dumps({"output_language": "en", "decisions": []}),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env.pop("DEEPPAPERNOTE_OBSIDIAN_VAULT", None)
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+    note_text = "# Language Mismatch\n"
+    lint_args = formal_save_args(tmp_path, note_text, decisions_path=decisions_path)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Language Mismatch",
+            *lint_args,
+            "--figure-decisions",
+            str(decisions_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "does not match resolved output_language zh-CN" in result.stderr
+    assert not (tmp_path / "DeepPaperNote_output").exists()
+
+
+def test_write_note_refuses_when_reference_hygiene_gate_fails(tmp_path: Path) -> None:
+    lint_path = tmp_path / "lint.json"
+    lint_path.write_text(
+        json.dumps(
+            {
+                "output_language": "zh-CN",
+                "passes_basic_structure": True,
+                "passes_style_gate": True,
+                "passes_math_gate": True,
+                "passes_reference_hygiene_gate": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env.pop("DEEPPAPERNOTE_OBSIDIAN_VAULT", None)
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Reference Hygiene Gate Test",
+            *formal_save_args(tmp_path, '# Reference Hygiene Gate Test\n\nBody.\n', lint_path=lint_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "reference hygiene gate failed" in result.stderr
+
+
+def test_write_note_refuses_runtime_artifact_reference_without_lint_json(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env.pop("DEEPPAPERNOTE_OBSIDIAN_VAULT", None)
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+
+    note_text = "# Direct Reference Hygiene Test\n\n## 引用\n\n- /private/tmp/dpn-test-runs/candidate/artifacts/llama_source_manifest.json\n"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Direct Reference Hygiene Test",
+            *formal_save_args(tmp_path, note_text),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "reference hygiene gate failed" in result.stderr
+    assert not (tmp_path / "DeepPaperNote_output").exists()
+
+
+def test_write_note_requires_integrity_artifacts_before_save(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env.pop("DEEPPAPERNOTE_OBSIDIAN_VAULT", None)
+    env["DEEPPAPERNOTE_WORKSPACE_OUTPUT_DIR"] = "DeepPaperNote_output"
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Missing Integrity Artifacts",
+            "--content-file",
+            str(canonical_note_path(tmp_path, tagged("# Missing Integrity Artifacts\n"))),
+            "--domain", TEST_DOMAIN, "--new-domain-reason", "Test fixture domain.",
+            *source_manifest_args(tmp_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "Final Note Lint" in result.stderr
+    assert not (tmp_path / "DeepPaperNote_output").exists()
+
+
+def test_write_note_refuses_when_figure_gate_fails(tmp_path: Path) -> None:
+    lint_path = tmp_path / "lint.json"
+    lint_path.write_text(
+        json.dumps(
+            {
+                "output_language": "zh-CN",
+                "passes_basic_structure": True,
+                "passes_style_gate": True,
+                "passes_math_gate": True,
+                "passes_figure_gate": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["DEEPPAPERNOTE_DISABLE_SHELL_CONFIG"] = "1"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(WRITE_SCRIPT),
+            "--title",
+            "Figure Gate Test",
+            *formal_save_args(tmp_path, '# Figure Gate Test\n\nBody.\n', lint_path=lint_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "figure gate failed" in result.stderr
