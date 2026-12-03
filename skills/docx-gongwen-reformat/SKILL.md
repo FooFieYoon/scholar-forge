@@ -16,7 +16,7 @@ agent_created: true
 ## 环境（本机）
 
 - 读改 docx 用带 python-docx 的解释器：
-  `C:/Users/foofi/.workbuddy/binaries/python/envs/html-to-docx/Scripts/python.exe`
+  `C:/Users/foofi/.workbuddy-ai/binaries/python/envs/html-to-docx/Scripts/python.exe`
   （托管版 python 3.13.12 **没有** docx 模块）
 - Bash 每条命令开头必须加：`export PATH="/usr/bin:/bin:/mingw64/bin:$PATH"`
 - 脚本一律 Write 成 .py 再执行，**不要用 heredoc**（本机 shell 包装下会解析异常）。
