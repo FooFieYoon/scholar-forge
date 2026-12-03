@@ -2,7 +2,6 @@
 name: homework-grader
 description: >
   Generic multi-step homework grading system for university courses. Supports batch document extraction (.doc/.docx/.pdf), source code analysis (.py/.ipynb), rubric-based scoring with normal distribution curves, and Excel report generation. Scoring criteria and deduction rules are dynamically derived from course-specific grading materials uploaded by the user (考核方案, 附件, 评分量化表). Triggers on requests like "批改作业", "grade homework", "评分", or when user provides student submissions directory with grading rubric documents.
-agent_created: true
 ---
 
 # Homework Grader — Generic Course Grading
