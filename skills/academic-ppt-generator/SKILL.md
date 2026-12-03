@@ -6,7 +6,6 @@ description: >
   支持Visual QA验证与迭代优化。触发场景：制作学术汇报PPT、学术分享PPT、
   论文答辩PPT、论坛发言PPT、科研汇报PPT。触发词：学术PPT、汇报PPT、
   论坛发言PPT、答辩PPT、科研汇报、制作PPT、生成PPT。
-agent_created: true
 ---
 
 # Academic PPT Generator — 学术汇报PPT全流程生成器
@@ -20,14 +19,6 @@ agent_created: true
 4. 使用PptxGenJS程序化生成PPTX文件
 5. Visual QA验证（python-pptx检测遮挡/溢出）
 6. 迭代优化至满意
-
-## 触发条件
-
-当用户需要制作学术汇报PPT时激活，包括但不限于：
-- 学术论坛/会议发言PPT
-- 论文答辩PPT
-- 课题汇报PPT
-- 科研成果分享PPT
 
 ## 核心工作流程
 
@@ -95,15 +86,20 @@ for i, slide in enumerate(prs.slides):
 
 使用PptxGenJS程序化生成PPTX，确保精确定位无遮挡。
 
-**依赖安装**：
-```bash
-cd <workspace> && npm install pptxgenjs
+**运行环境**：
+
+1. 先调用 Codex 的 workspace dependency loader，取得 Node.js 可执行文件和 Node packages 路径。
+2. 将返回的 Node packages 路径设为 `NODE_PATH`，再用返回的 Node.js 执行生成脚本。
+3. 只有在没有 Codex bundled runtime 且 `require.resolve('pptxgenjs')` 失败时，才在任务工作目录安装 `pptxgenjs`；不要把 `node_modules` 放进 Skill 目录。
+
+PowerShell 运行形式：
+
+```powershell
+$env:NODE_PATH = '<node-packages-path>'
+& '<node-executable>' gen_ppt.js
 ```
 
-**运行方式**：
-```bash
-NODE_PATH=<workspace>/node_modules node gen_ppt.js
-```
+生成图表时使用已安装 `matplotlib` 与 `numpy` 的 Python；解析和检查 PPTX/DOCX 时优先使用 dependency loader 返回的 Python 环境。
 
 **排版核心原则**：
 
