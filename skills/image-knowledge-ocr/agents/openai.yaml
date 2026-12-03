@@ -1,0 +1,6 @@
+interface:
+  display_name: "图片 OCR 兼容工作流"
+  short_description: "保留旧版图片OCR与知识整理工作流，仅供用户显式调用使用"
+  default_prompt: "使用 $image-knowledge-ocr 执行旧版图片OCR与知识整理流程。"
+policy:
+  allow_implicit_invocation: false
