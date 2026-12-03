@@ -1,0 +1,4 @@
+interface:
+  display_name: "图片 OCR 与 IMA 上传"
+  short_description: "批量识别图片文字、分类整理并上传到指定IMA日常知识库"
+  default_prompt: "使用 $image-knowledge-ocr-ima 批量识别这些图片并上传到IMA日常知识库。"
