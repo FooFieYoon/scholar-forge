@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 """
-Backup original skills to GitHub ScholarForge via REST API.
+Backup original skills to a GitHub source repository via REST API.
 Avoids git clone/push on Windows (schannel / sandbox issues).
 
-README 更新策略：
-  - 只在文件末尾的 "## 包含的 Skills" 汇总表格中增量追加新 skill
-  - 扫描所有格式识别已有 skill（表格行 + 加粗标题行）
-  - 不影响正文内容，不重复创建表格
+README 更新策略：增量模式（每次只添加新 skill 条目，保留已有内容不变）。
 
 Usage:
     python3 backup_skills.py <owner>/<repo> [--dir <subdir>] [--all] [--optimize]
 
 Examples:
-    python3 backup_skills.py FooFieYoon/scholar-forge --all
-    python3 backup_skills.py FooFieYoon/scholar-forge --skill my-skill
+    python3 backup_skills.py FooFieYoon/codex-skills --all
+    python3 backup_skills.py FooFieYoon/codex-skills --skill my-skill
 """
 import os
 import sys
@@ -25,8 +22,9 @@ import urllib.request
 import urllib.error
 import re
 
+from scan_skills import read_frontmatter, resolve_skills_dir, scan_skills
 
-SKILLS_DIR = os.path.expanduser("~/.workbuddy/skills")
+SKILLS_DIR = resolve_skills_dir()
 
 
 def get_gh_token():
@@ -63,47 +61,22 @@ def api_request(url, method="GET", data=None, headers=None):
 
 
 def scan_original_skills():
-    """Scan SKILLS_DIR for skills with agent_created: true in YAML frontmatter."""
-    results = []
-    for root, _dirs, files in os.walk(SKILLS_DIR):
-        for fname in files:
-            if fname != "SKILL.md":
-                continue
-            fp = os.path.join(root, fname)
-            try:
-                with open(fp, "r", encoding="utf-8") as f:
-                    content = f.read()
-                m = re.match(r"^---\s*\n(.*?)\n---", content, re.DOTALL)
-                if not m:
-                    continue
-                fm = {}
-                for line in m.group(1).splitlines():
-                    if ":" in line:
-                        idx = line.index(":")
-                        k = line[:idx].strip()
-                        v = line[idx + 1:].strip().strip("\"'")
-                        fm[k] = v
-                ac = fm.get("agent_created", "")
-                if str(ac).lower() in ("true",):
-                    rel = os.path.relpath(root, SKILLS_DIR)
-                    results.append(rel)
-            except Exception:
-                pass
-    return results
+    """Scan SKILLS_DIR for direct child folders containing valid skills."""
+    return [skill["name"] for skill in scan_skills(SKILLS_DIR)]
 
 
 def collect_skill_files(skill_name):
     """Collect all files under a skill directory."""
+    if not re.fullmatch(r"[a-z0-9-]+", skill_name):
+        raise ValueError(f"Invalid skill name: {skill_name}")
     skill_path = os.path.join(SKILLS_DIR, skill_name)
+    if not os.path.isfile(os.path.join(skill_path, "SKILL.md")):
+        raise ValueError(f"Skill not found: {skill_name}")
     files = []
-    # Files/directories to skip when uploading (secrets, caches, logs, local artifacts)
-    SKIP_NAMES = {".env", ".env.local", ".env.production"}
-    SKIP_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
-    SKIP_SUFFIXES = {".pyc", ".pyo", ".log", ".tmp"}
     for root, dirs, fnames in os.walk(skill_path):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        dirs[:] = [item for item in dirs if item not in {".git", "__pycache__"}]
         for fname in fnames:
-            if fname in SKIP_NAMES or os.path.splitext(fname)[1].lower() in SKIP_SUFFIXES:
+            if fname in {".DS_Store", "Thumbs.db"} or fname.endswith((".pyc", ".pyo")):
                 continue
             fpath = os.path.join(root, fname)
             rel = os.path.relpath(fpath, SKILLS_DIR).replace(os.sep, "/")
@@ -147,75 +120,56 @@ def get_skill_description(skill_name):
     """Extract description from a skill's SKILL.md frontmatter."""
     skill_md_path = os.path.join(SKILLS_DIR, skill_name, "SKILL.md")
     try:
-        with open(skill_md_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        m = re.match(r"^---\s*\n(.*?)\n---", content, re.DOTALL)
-        if not m:
-            return ""
-        lines = m.group(1).splitlines()
-        fm = {}
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            if ":" in line:
-                idx = line.index(":")
-                k = line[:idx].strip()
-                v = line[idx + 1:].strip().strip("\"'")
-                # Handle YAML folded block scalar (>)
-                if v == ">":
-                    folded = []
-                    i += 1
-                    while i < len(lines):
-                        ln = lines[i]
-                        # Indented lines are part of the block
-                        if ln.startswith("  ") or ln.startswith("    "):
-                            folded.append(ln.strip())
-                        elif ln.strip() == "":
-                            folded.append("")
-                        else:
-                            break
-                        i += 1
-                    v = " ".join(folded)
-                fm[k] = v
-            i += 1
-        desc = fm.get("description", "")
-        if isinstance(desc, str):
-            return desc
-        return ""
-    except Exception:
+        return read_frontmatter(skill_md_path).get("description", "")
+    except (OSError, UnicodeError):
         pass
     return ""
 
 
-def parse_existing_skills_from_readme(readme_text):
-    """Parse skill names from ALL formats in the README.
+def build_initial_readme(skills):
+    """Build a fresh README from scratch (used only when README doesn't exist yet)."""
+    rows = []
+    for s in sorted(skills):
+        desc = get_skill_description(s)
+        rows.append(f"| `{s}` | {desc} |")
+    skills_table = "\n".join(rows)
 
-    Matches:
-      - Table rows: | `skill-name` | ...
-      - Bold titles: **`skill-name`** (used in the main skill sections)
-    """
+    return f"""# Codex Skills
+
+> FooFieYoon 的个人 Codex Skill 源仓库。
+
+---
+
+## 包含的 Skills
+
+| Skill 名称 | 功能说明 |
+|---|---|
+{skills_table}
+
+---
+
+> 本 README 由备份脚本自动生成。完整文档和详细使用说明请参阅仓库主 README。
+> 仓库地址：[github.com/FooFieYoon/codex-skills](https://github.com/FooFieYoon/codex-skills)
+
+---
+*Maintained by FooFieYoon*
+"""
+
+
+def parse_existing_skills_from_readme(readme_text):
+    """Parse skill names already listed in the README skills table.
+    Returns set of skill names found."""
     existing = set()
     for line in readme_text.splitlines():
-        # Format 1: markdown table row | `xxx` |
         m = re.match(r'^\|\s*`([^`]+)`\s*\|', line)
-        if m:
-            existing.add(m.group(1))
-        # Format 2: bold inline code **`xxx`** (e.g. **`sensenova-image`**)
-        m = re.search(r'\*\*`([^`]+)`\*\*', line)
         if m:
             existing.add(m.group(1))
     return existing
 
 
 def generate_readme_incremental(existing_readme, new_skills):
-    """Incrementally add new skill entries to the '## 包含的 Skills' table at EOF.
-
-    Rules:
-      1. Scan ALL formats to detect existing skills (prevents duplicates)
-      2. Only append to the LAST '## 包含的 Skills' section at file end
-      3. If no section exists, create one at EOF
-      4. Never insert into main content — avoids breaking existing structure
-    """
+    """Incrementally add new skill entries to existing README.
+    Only adds rows for skills NOT already in the table. Preserves all other content."""
     existing_skills = parse_existing_skills_from_readme(existing_readme)
     truly_new = sorted([s for s in new_skills if s not in existing_skills])
 
@@ -223,50 +177,48 @@ def generate_readme_incremental(existing_readme, new_skills):
         return None  # Nothing to add
 
     # Build new table rows
-    new_rows = [f"| `{s}` | {get_skill_description(s)} |" for s in truly_new]
+    new_rows = []
+    for s in truly_new:
+        desc = get_skill_description(s)
+        new_rows.append(f"| `{s}` | {desc} |")
 
+    # Find the last table row position (after the header row)
     lines = existing_readme.splitlines()
+    last_skill_row = -1
+    for i, line in enumerate(lines):
+        if re.match(r'^\|\s*`[^`]+`\s*\|', line):
+            last_skill_row = i
 
-    # Find the LAST occurrence of "## 包含的 Skills" section
-    section_idx = None
-    for i in range(len(lines) - 1, -1, -1):
-        if re.match(r'^##\s+包含的\s+Skills\s*$', lines[i]):
-            section_idx = i
-            break
-
-    if section_idx is not None:
-        # Append new rows to the table in this section
-        # Find the last existing table row after section_idx
-        last_row = section_idx
-        for i in range(section_idx + 1, len(lines)):
-            if re.match(r'^\|\s*`[^`]+`\s*\|', lines[i]):
-                last_row = i
-            elif re.match(r'^##\s+', lines[i]):
-                # Hit next section header — stop
+    if last_skill_row >= 0:
+        # Insert new rows after the last existing skill row
+        lines = lines[:last_skill_row + 1] + new_rows + lines[last_skill_row + 1:]
+    else:
+        # No skill table found — append one before the footer
+        footer_marker = "> 本 README 由备份脚本自动生成"
+        inserted = False
+        for i, line in enumerate(lines):
+            if footer_marker in line:
+                # Insert skills table section before footer
+                table_section = [
+                    "",
+                    "## 包含的 Skills",
+                    "",
+                    "| Skill 名称 | 功能说明 |",
+                    "|---|---|",
+                ] + new_rows + [""]
+                lines = lines[:i] + table_section + lines[i:]
+                inserted = True
                 break
-
-        # If last_row is still section_idx (no table rows found), create table
-        if last_row == section_idx:
+        if not inserted:
+            # Just append at end
             table_section = [
+                "",
+                "## 包含的 Skills",
                 "",
                 "| Skill 名称 | 功能说明 |",
                 "|---|---|",
             ] + new_rows + [""]
-            lines = lines[:section_idx + 1] + table_section + lines[section_idx + 1:]
-        else:
-            lines = lines[:last_row + 1] + new_rows + lines[last_row + 1:]
-    else:
-        # No section found — append at end
-        table_section = [
-            "",
-            "---",
-            "",
-            "## 包含的 Skills",
-            "",
-            "| Skill 名称 | 功能说明 |",
-            "|---|---|",
-        ] + new_rows + [""]
-        lines = lines + table_section
+            lines = lines + table_section
 
     new_readme = "\n".join(lines)
     print(f"  README: adding {len(truly_new)} new skill(s): {', '.join(truly_new)}")
@@ -280,23 +232,8 @@ def upload_readme_incremental(repo, headers, skills):
 
     if err and err.get("message", "").startswith("Not Found"):
         # README doesn't exist — create from scratch
-        rows = []
-        for s in sorted(skills):
-            desc = get_skill_description(s)
-            rows.append(f"| `{s}` | {desc} |")
-        readme_content = (
-            "# ScholarForge / 学术匠心工坊\n\n"
-            "> **Author: Yin**\n"
-            "> AI 驱动的学术写作与知识产权工具集。\n\n"
-            "---\n\n"
-            "## 包含的 Skills\n\n"
-            "| Skill 名称 | 功能说明 |\n"
-            "|---|---|\n"
-            + "\n".join(rows)
-            + "\n"
-        )
-        data = {"message": "Add README.md",
-                "content": base64.b64encode(readme_content.encode("utf-8")).decode("utf-8")}
+        readme_content = build_initial_readme(skills)
+        data = {"message": "Add README.md", "content": base64.b64encode(readme_content.encode("utf-8")).decode("utf-8")}
         _, put_err = api_request(url, "PUT", data=data, headers=headers)
         if put_err:
             print(f"  README create FAIL: {put_err.get('message')}")
@@ -327,23 +264,29 @@ def upload_readme_incremental(repo, headers, skills):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Backup skills to GitHub ScholarForge")
+    global SKILLS_DIR
+
+    parser = argparse.ArgumentParser(description="Backup Codex skills to GitHub")
     parser.add_argument("repo", help="GitHub repo, e.g. owner/repo")
     parser.add_argument("--dir", default="skills", help="Subdirectory in repo (default: skills)")
-    parser.add_argument("--all", action="store_true", help="Auto-scan and upload all original skills")
+    parser.add_argument("--all", action="store_true", help="Auto-scan and upload all valid user skills")
     parser.add_argument("--skill", action="append", help="Specify skill name(s) to upload")
+    parser.add_argument("--path", help="Override the local Codex skills directory")
+    parser.add_argument("--dry-run", action="store_true", help="List planned writes without calling GitHub")
     args = parser.parse_args()
 
-    token = get_gh_token()
-    headers = make_headers(token)
+    SKILLS_DIR = resolve_skills_dir(args.path)
+    if not os.path.isdir(SKILLS_DIR):
+        print(f"ERROR: Skills directory not found: {SKILLS_DIR}")
+        sys.exit(1)
 
     # Determine skills to upload
     if args.all:
         skills = scan_original_skills()
         if not skills:
-            print("No original skills found (agent_created: true).")
+            print("No valid user skills found.")
             sys.exit(0)
-        print(f"Found {len(skills)} original skill(s): {', '.join(skills)}")
+        print(f"Found {len(skills)} user skill(s): {', '.join(skills)}")
     elif args.skill:
         skills = args.skill
     else:
@@ -362,6 +305,18 @@ def main():
         sys.exit(0)
 
     print(f"\nTotal files to upload: {len(all_files)}")
+
+    if args.dry_run:
+        print("\nPlanned repository writes:")
+        for rel, _local in all_files:
+            repo_path = f"{args.dir}/{rel}" if args.dir else rel
+            print(f"  - {repo_path.lstrip('/')}")
+        print("  - README.md (incremental update if needed)")
+        print("\nDry run only; no GitHub API calls were made.")
+        return
+
+    token = get_gh_token()
+    headers = make_headers(token)
 
     # Upload each file
     ok = 0
